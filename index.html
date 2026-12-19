@@ -139,6 +139,17 @@ input.bad{border-color:var(--neg);outline-color:var(--neg)}
 .seg button.on{background:var(--accent-soft);color:var(--accent)}
 .alloclegend{display:flex;flex-wrap:wrap;gap:8px 20px;font-size:14px}
 .alloclegend i,.legend i.sq{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:6px;vertical-align:-1px}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin-bottom:18px}
+.stat{background:var(--bg);border-radius:10px;padding:12px 14px}
+.stat .lab{font-size:13px;color:var(--muted);margin-bottom:4px}
+.stat .val{font-size:20px;font-weight:700}
+.stat .sub{font-size:12.5px;color:var(--muted);margin-top:3px}
+.targetbars{margin-top:16px;display:grid;gap:8px}
+.targetbars .tb{display:grid;grid-template-columns:170px 1fr;gap:12px;align-items:center;font-size:14px}
+.targetbars .track{position:relative;height:12px;background:var(--bg);border-radius:6px}
+.targetbars .fill{height:100%;border-radius:6px}
+.targetbars .mark{position:absolute;top:-4px;bottom:-4px;width:3px;margin-left:-1.5px;background:var(--ink);border-radius:2px}
+@media (max-width:700px){.stats{grid-template-columns:1fr 1fr;gap:8px}.stat .val{font-size:18px}.targetbars .tb{grid-template-columns:1fr;gap:4px}}
 details.info summary{cursor:pointer;color:var(--accent);font-weight:550;font-size:14px}
 details.info p{font-size:14px;color:var(--muted);max-width:820px}
 .sechead{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:12px}
@@ -170,6 +181,8 @@ details.info p{font-size:14px;color:var(--muted);max-width:820px}
 const nfMax2 = new Intl.NumberFormat('it-IT', {maximumFractionDigits: 2, useGrouping: true});
 const nfInt = new Intl.NumberFormat('it-IT', {maximumFractionDigits: 0, useGrouping: true});
 const nfFix2 = new Intl.NumberFormat('it-IT', {minimumFractionDigits: 2, maximumFractionDigits: 2, useGrouping: true});
+const nfFix1 = new Intl.NumberFormat('it-IT', {minimumFractionDigits: 1, maximumFractionDigits: 1, useGrouping: true});
+const pts = x => ok(x) ? (x > 0.0005 ? '+' : x < -0.0005 ? '−' : '') + nfFix1.format(Math.abs(x * 100)) + ' pt' : '—';
 const ok = n => n != null && isFinite(n);
 const eur = (n, int) => ok(n) ? (int ? nfInt : nfMax2).format(n) + ' €' : '—';
 const sEur = (n, int) => ok(n) ? (n > 0 ? '+' : n < 0 ? '−' : '') + (int ? nfInt : nfMax2).format(Math.abs(n)) + ' €' : '—';
@@ -238,6 +251,37 @@ const Calc = {
             twr: s[s.length - 1].twr, gross: cur - base, grossPct: base > 0 ? (cur - base) / base : null,
             from: s[0].month, to: s[s.length - 1].month};
   },
+  /* rischio, calcolato sull'indice dei rendimenti (TWR) così i versamenti non mascherano i cali */
+  risk(s) {
+    const per = s.slice(1).filter(x => x.ret != null), monthly = per.filter(x => x.gap === 1);
+    let idx = 1, peak = 1, peakM = s.length ? s[0].month : null, mdd = 0, mddPeak = null, mddTrough = null;
+    per.forEach(x => {
+      idx *= 1 + x.ret;
+      if (idx > peak) { peak = idx; peakM = x.month; }
+      const dd = idx / peak - 1;
+      if (dd < mdd) { mdd = dd; mddPeak = peakM; mddTrough = x.month; }
+    });
+    const byRet = [...monthly].sort((a, b) => b.ret - a.ret);
+    return {mdd, mddPeak, mddTrough, currentDD: idx / peak - 1, best: byRet[0] || null, worst: byRet[byRet.length - 1] || null,
+            positives: monthly.filter(x => x.ret > 0).length, count: monthly.length};
+  },
+  /* rendimento annualizzato: solo se il periodo è di almeno un anno */
+  annualized(twr, days) { return days >= 365 && twr > -1 ? Math.pow(1 + twr, 365.25 / days) - 1 : null; },
+  /* ribilanciamento. actual: {categoria: €}, targets: {categoria: frazione, somma 1}, deposit: € da versare.
+     full = quanto comprare (+) o vendere (−) per tornare esattamente all'obiettivo;
+     buy = come dividere il versamento senza vendere: prima si colmano le categorie sotto obiettivo
+     (in proporzione a quanto manca, se il versamento non basta), il resto va secondo le percentuali obiettivo. */
+  rebalance(actual, targets, deposit) {
+    const cats = [...new Set([...Object.keys(targets), ...Object.keys(actual)])];
+    const T = cats.reduce((s, c) => s + (actual[c] || 0), 0), D = Math.max(0, deposit || 0), T2 = T + D;
+    const need = {}; let N = 0;
+    cats.forEach(c => { need[c] = Math.max(0, (targets[c] || 0) * T2 - (actual[c] || 0)); N += need[c]; });
+    return cats.map(c => {
+      const a = actual[c] || 0, tg = targets[c] || 0;
+      const buy = N <= D ? need[c] + (D - N) * tg : (N > 0 ? D * need[c] / N : 0);
+      return {cat: c, actual: a, w: T > 0 ? a / T : 0, target: tg, diff: (T > 0 ? a / T : 0) - tg, full: tg * T - a, buy, after: T2 > 0 ? (a + buy) / T2 : 0};
+    });
+  },
   /* confronto asset per asset con il mese precedente */
   assets(prevM, curM) {
     const total = Calc.total(curM), key = n => String(n).trim().toLowerCase();
@@ -292,7 +336,7 @@ const nfIn = n => ok(n) ? String(n).replace('.', ',') : '';
 
 /* ---------- stato e salvataggio ---------- */
 let storageOk = true;
-let S = {version: 1, months: [], notes: [], categories: {}, meta: {started: false, lastBackup: null, dirty: false}};
+let S = {version: 1, months: [], notes: [], categories: {}, targets: {}, meta: {started: false, lastBackup: null, dirty: false}};
 function load() {
   try {
     const raw = localStorage.getItem(KEY);
@@ -319,11 +363,13 @@ function normalize(d) {
     month: n.month, date: n.date || null, amount: num(n.amount), asset: n.asset || null, text: String(n.text || '')}));
   const categories = {};
   if (d.categories && typeof d.categories === 'object') Object.entries(d.categories).forEach(([k, v]) => { if (k && v) categories[String(k).trim().toLowerCase()] = String(v).trim(); });
-  return {version: 1, months, notes, categories, meta: {}};
+  const targets = {};
+  if (d.targets && typeof d.targets === 'object') Object.entries(d.targets).forEach(([k, v]) => { if (k && isFinite(+v) && +v > 0) targets[String(k).trim()] = +v; });
+  return {version: 1, months, notes, categories, targets, meta: {}};
 }
 
 /* ---------- navigazione ---------- */
-let allocMode = 'categoria', view = 'overview', selMonth = null, anaMonth = null, noteFilter = 'tutte', editing = null, editErrors = [];
+let rebalAmount = '', allocMode = 'categoria', view = 'overview', selMonth = null, anaMonth = null, noteFilter = 'tutte', editing = null, editErrors = [];
 function go(v) { view = v; render(); window.scrollTo(0, 0); }
 function updateNavDot() {
   const b = document.querySelector('nav [data-view="backup"]');
@@ -582,7 +628,10 @@ function renderAnalysis(el) {
     <p><b>Guadagno netto</b>: valore attuale meno tutto il capitale che hai messo (il valore del primo mese registrato più i versamenti, meno i prelievi). È quanto hanno reso i mercati, in euro.</p>
     <p><b>Rendimento netto del mese</b>: la variazione del valore tolti i versamenti del mese, divisa per il valore di partenza più metà dei versamenti (si assume che i soldi entrino a metà mese: è il metodo “Dietz modificato”).</p>
     <p><b>TWR</b> (rendimento ponderato per il tempo): concatena i rendimenti mensili, quindi misura come sono andati i tuoi investimenti indipendentemente da quando e quanto hai versato. È il numero da confrontare con un indice o un fondo. Il “% sul capitale versato” invece risente dei tempi dei versamenti, quindi i due numeri possono differire.</p>
+    <p><b>Rendimento annualizzato</b>: il TWR riportato a un anno, per confrontare periodi di lunghezza diversa. Si calcola solo quando i dati coprono almeno un anno.</p>
+    <p><b>Calo massimo dal picco</b>: la perdita più ampia tra un massimo e il minimo successivo, misurata sui rendimenti (quindi non “nascosta” da eventuali versamenti). È la misura di rischio più intuitiva: quanto avresti visto scendere il portafoglio nel momento peggiore.</p>
     <p>I versamenti e prelievi si registrano come note del mese: se ne manca uno, il rendimento risulta falsato.</p></details></div>
+  ${riskSection(s, sum)}
 
   <div class="card">
     <div class="sechead"><h2>Asset nel mese</h2><select id="ana-month">${[...s].reverse().map(x => `<option value="${x.month}" ${x.month === anaMonth ? 'selected' : ''}>${esc(mLabel(x.month))}</option>`).join('')}</select></div>
@@ -603,6 +652,7 @@ function renderAnalysis(el) {
   </div>
 
   ${allocSection(s, cur)}
+  ${targetSection(s)}
   <div class="card"><div class="sechead"><h2>Storico mensile</h2></div><div class="scroll"><table class="tbl">
     <thead><tr><th>Mese</th><th>Valore</th><th>Variazione</th><th>Versamenti netti</th><th>Rendimento netto</th><th>Rendimento cumulato</th></tr></thead><tbody>
     ${[...s].reverse().map(x => `<tr><td class="cap">${esc(mLabel(x.month))}</td><td class="num">${eur(x.value)}</td>
@@ -613,6 +663,133 @@ function renderAnalysis(el) {
     </tbody></table></div></div>`;
   $('#ana-month').addEventListener('change', ev => { anaMonth = ev.target.value; render(); });
   const st = $('#alloc-chart'); if (st) drawStack(st, s.filter(x => x.m.assets.length));
+  const bars = $('#ret-bars'); if (bars) drawBars(bars, s.slice(1).filter(x => x.ret != null));
+  const ra = $('#rebal-amt'); if (ra) { ra.addEventListener('input', () => { rebalAmount = ra.value; ra.classList.toggle('bad', ra.value.trim() !== '' && isNaN(parseNum(ra.value))); updateRebal(); }); updateRebal(); }
+}
+
+/* ---------- RENDIMENTO E RISCHIO ---------- */
+const lastDay = k => { const [y, m] = k.split('-').map(Number); return new Date(y, m, 0, 12); };
+function riskSection(s, sum) {
+  if (s.length < 2) return '';
+  const R = Calc.risk(s);
+  const startD = START ? new Date(START.date + 'T12:00') : lastDay(s[0].month);
+  let endD = lastDay(s[s.length - 1].month); const now = new Date(); if (endD > now) endD = now;
+  const days = Math.round((endD - startD) / 864e5), ann = Calc.annualized(sum.twr, days);
+  const durata = Math.round(days / 30.44) + ' mesi';
+  const stat = (lab, val, cls, sub) => `<div class="stat"><div class="lab">${lab}</div><div class="val num ${cls || ''}">${val}</div>${sub ? `<div class="sub">${sub}</div>` : ''}</div>`;
+  return `<div class="card"><div class="sechead"><h2>Rendimento e rischio</h2></div>
+    <div class="stats">
+      ${stat('Rendimento annualizzato', ann != null ? pct(ann) : '—', tone(ann), ann != null ? `su ${esc(durata)} di dati` : 'serve almeno un anno di dati')}
+      ${stat('Calo massimo dal picco', R.mdd < 0 ? pct(R.mdd) : 'nessun calo', R.mdd < 0 ? 'neg' : '', R.mdd < 0 ? `da ${esc(mLabel(R.mddPeak))} a ${esc(mLabel(R.mddTrough))}` + (R.currentDD < -0.00005 ? ` · oggi ${pct(R.currentDD)} dal massimo` : ' · recuperato') : '')}
+      ${stat('Mese migliore', R.best ? pct(R.best.ret) : '—', tone(R.best && R.best.ret), R.best ? esc(mLabel(R.best.month)) : '')}
+      ${stat('Mese peggiore', R.worst ? pct(R.worst.ret) : '—', tone(R.worst && R.worst.ret), R.worst ? esc(mLabel(R.worst.month)) : '')}
+      ${stat('Mesi positivi', R.count ? `${R.positives} su ${R.count}` : '—', '', R.count ? pct(R.positives / R.count).replace('+', '') : '')}
+    </div>
+    <h3 style="font-size:14px;font-weight:600;margin:4px 0 6px">Rendimento netto mese per mese</h3>
+    <div class="chartwrap" id="ret-bars"></div>
+    <p class="hint" style="margin:8px 0 0">Al netto di versamenti e prelievi. Le barre più chiare coprono più mesi (dati mancanti) e non entrano nel conteggio di mese migliore, peggiore e mesi positivi. Passa sopra (o tocca) una barra per i dettagli.</p>
+  </div>`;
+}
+function drawBars(el, rows) {
+  if (!rows.length) { el.innerHTML = ''; return; }
+  const W = Math.max(320, el.clientWidth || 800), H = W < 600 ? 220 : 250, L = 52, R = 12, T = 12, B = 30, n = rows.length;
+  const vals = rows.map(x => x.ret), lo = Math.min(0, ...vals), hi = Math.max(0, ...vals);
+  const ticks = niceTicks(lo, hi, 4), y0 = ticks[0], y1 = ticks[ticks.length - 1];
+  const Y = v => T + (H - T - B) * (1 - (v - y0) / (y1 - y0 || 1)), band = (W - L - R) / n, bw = Math.max(4, Math.min(34, band * 0.62));
+  const Xc = i => L + band * (i + 0.5);
+  let g = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Rendimento netto mensile">`;
+  ticks.forEach(tk => { g += `<line x1="${L}" x2="${W - R}" y1="${Y(tk)}" y2="${Y(tk)}" stroke="var(--line)"/><text x="${L - 8}" y="${Y(tk) + 4}" text-anchor="end" font-size="12" fill="var(--muted)">${nfInt.format(tk * 100)}%</text>`; });
+  g += `<line x1="${L}" x2="${W - R}" y1="${Y(0)}" y2="${Y(0)}" stroke="var(--muted)" stroke-width="1"/>`;
+  rows.forEach((x, i) => {
+    const y = Y(Math.max(0, x.ret)), h = Math.max(1, Math.abs(Y(x.ret) - Y(0)));
+    g += `<rect x="${Xc(i) - bw / 2}" y="${y}" width="${bw}" height="${h}" rx="2" fill="${x.ret >= 0 ? 'var(--pos)' : 'var(--neg)'}" fill-opacity="${x.gap > 1 ? .35 : .9}"/>`;
+  });
+  const step = Math.max(1, Math.ceil(n / Math.floor((W - L - R) / 58)));
+  rows.forEach((x, i) => { if ((i % step === 0 && n - 1 - i >= step) || i === n - 1) g += `<text x="${Xc(i)}" y="${H - 8}" text-anchor="middle" font-size="12" fill="var(--muted)">${mShort(x.month)}</text>`; });
+  rows.forEach((x, i) => { g += `<rect class="hit" data-i="${i}" x="${L + band * i}" y="${T}" width="${band}" height="${H - T - B}" fill="transparent"/>`; });
+  el.innerHTML = g + '</svg><div class="tip"></div>';
+  const tip = el.querySelector('.tip'), svg = el.querySelector('svg');
+  el.querySelectorAll('.hit').forEach(r => {
+    const i = +r.dataset.i, x = rows[i];
+    const show = () => {
+      const sc = svg.getBoundingClientRect().width / W;
+      tip.innerHTML = `<b style="text-transform:capitalize">${esc(mLabel(x.month))}</b><br>${pct(x.ret)}${x.gap > 1 ? ' in ' + x.gap + ' mesi' : ''} · ${sEur(x.netGain)}${x.flow ? '<br>versamenti netti ' + sEur(x.flow) : ''}`;
+      tip.style.left = Math.min(Math.max(Xc(i) * sc, 100), el.clientWidth - 100) + 'px'; tip.style.top = Y(Math.max(0, x.ret)) * sc - 6 + 'px'; tip.style.opacity = 1;
+    };
+    r.addEventListener('pointerenter', ev => { if (ev.pointerType === 'mouse') show(); });
+    r.addEventListener('click', show);
+    r.addEventListener('pointerleave', ev => { if (ev.pointerType === 'mouse') tip.style.opacity = 0; });
+  });
+}
+
+/* ---------- ALLOCAZIONE OBIETTIVO ---------- */
+const hasTargets = () => Object.keys(S.targets).length > 0;
+function targetRef(s) { const w = s.filter(x => x.m.assets.length); return w.length ? w[w.length - 1] : null; }
+function targetCatColor(c, list) { return CAT_COLORS[c] || PALETTE[(list.indexOf(c) + 5) % PALETTE.length]; }
+function actualByCat(m) { const o = {}; allocation(m, 'categoria').forEach(p => o[p.label] = p.value); return o; }
+const fracTargets = () => Object.fromEntries(Object.entries(S.targets).map(([k, v]) => [k, v / 100]));
+function targetSection(s) {
+  const ref = targetRef(s); if (!ref) return '';
+  if (!hasTargets()) return `<div class="card"><div class="sechead"><h2>Allocazione obiettivo</h2><button class="btn small primary" data-act="edit-targets">Imposta obiettivo</button></div>
+    <p class="hint" style="margin:0">Indica le percentuali che vorresti per ogni categoria: l'app ti mostra quanto ti stai scostando e come dividere i prossimi versamenti per riavvicinarti.</p></div>`;
+  const rows = Calc.rebalance(actualByCat(ref.m), fracTargets(), 0), list = rows.map(r => r.cat);
+  const T = rows.reduce((a, r) => a + r.actual, 0);
+  return `<div class="card"><div class="sechead"><h2>Allocazione obiettivo</h2><button class="btn small" data-act="edit-targets">Modifica obiettivo</button></div>
+    <p class="hint" style="margin:0 0 10px">Situazione di <span style="text-transform:capitalize">${esc(mLabel(ref.month))}</span> (${eur(T, 1)}).</p>
+    <div class="scroll"><table class="tbl"><thead><tr><th>Categoria</th><th>Attuale</th><th>Obiettivo</th><th>Scostamento</th><th>Per tornare all'obiettivo</th></tr></thead><tbody>
+    ${rows.map(r => `<tr><td><i style="display:inline-block;width:10px;height:10px;border-radius:3px;background:${targetCatColor(r.cat, list)};margin-right:8px"></i>${esc(r.cat)}</td>
+      <td class="num">${pct(r.w).replace('+', '')}</td><td class="num">${pct(r.target).replace('+', '')}</td>
+      <td class="num" style="${Math.abs(r.diff) >= 0.05 ? 'color:var(--warn);font-weight:650' : ''}">${pts(r.diff)}</td>
+      <td class="num">${Math.abs(r.full) < 0.5 ? '<span class="muted">in linea</span>' : (r.full > 0 ? (r.cat === 'Liquidità' ? 'aggiungi ' : 'compra ') : (r.cat === 'Liquidità' ? 'investi ' : 'vendi ')) + eur(Math.abs(r.full), 1)}</td></tr>`).join('')}
+    </tbody></table></div>
+    <div class="targetbars">${rows.map(r => `<div class="tb"><span>${esc(r.cat)}</span><div class="track"><div class="fill" style="width:${Math.min(100, r.w * 100).toFixed(2)}%;background:${targetCatColor(r.cat, list)}"></div><div class="mark" style="left:${Math.min(100, r.target * 100).toFixed(2)}%" title="Obiettivo ${pct(r.target).replace('+', '')}"></div></div></div>`).join('')}
+      <div class="hint">Barra = peso attuale · tacca nera = obiettivo. In arancione gli scostamenti di 5 punti o più.</div></div>
+    <h3 style="font-size:15px;margin:22px 0 8px">Come dividere un versamento</h3>
+    <div class="row" style="align-items:flex-end"><label class="field">Quanto vuoi versare? (€)<input type="text" inputmode="decimal" id="rebal-amt" value="${esc(rebalAmount)}" placeholder="es. 1.000"></label></div>
+    <div id="rebal-out" style="margin-top:12px"></div>
+    <p class="hint" style="margin:12px 0 0">Il calcolo usa solo acquisti, senza vendere nulla: prima colma le categorie sotto l'obiettivo, poi divide l'eventuale resto secondo le percentuali obiettivo. È aritmetica sui tuoi obiettivi, non un consiglio d'investimento; la scelta dei singoli strumenti dentro ogni categoria resta tua.</p>
+  </div>`;
+}
+function updateRebal() {
+  const out = $('#rebal-out'); if (!out) return;
+  const D = parseNum(rebalAmount);
+  if (D == null || isNaN(D) || D <= 0) { out.innerHTML = '<p class="empty" style="margin:0">Scrivi un importo per vedere la divisione.</p>'; return; }
+  const ref = targetRef(Calc.series(S.months, S.notes));
+  const rows = Calc.rebalance(actualByCat(ref.m), fracTargets(), D), list = rows.map(r => r.cat);
+  out.innerHTML = `<div class="scroll"><table class="tbl"><thead><tr><th>Categoria</th><th>Da investire</th><th>Peso dopo</th><th>Obiettivo</th></tr></thead><tbody>
+    ${rows.map(r => `<tr><td><i style="display:inline-block;width:10px;height:10px;border-radius:3px;background:${targetCatColor(r.cat, list)};margin-right:8px"></i>${esc(r.cat)}</td>
+      <td class="num" style="font-weight:650">${r.buy >= 0.5 ? eur(Math.round(r.buy), 1) : '<span class="muted">—</span>'}</td>
+      <td class="num">${pct(r.after).replace('+', '')}</td><td class="num muted">${pct(r.target).replace('+', '')}</td></tr>`).join('')}
+    </tbody></table></div>`;
+  labelTables(out);
+}
+function targetsDialog() {
+  const ref = targetRef(Calc.series(S.months, S.notes)); if (!ref) return;
+  const actual = allocation(ref.m, 'categoria');
+  const cats = [...new Set([...actual.map(p => p.label), ...Object.keys(S.targets)])]
+    .sort((a, b) => (CATS.indexOf(a) + 1 || 99) - (CATS.indexOf(b) + 1 || 99) || a.localeCompare(b));
+  const cur = Object.fromEntries(actual.map(p => [p.label, p.weight]));
+  const def = c => hasTargets() ? (S.targets[c] != null ? nfMax2.format(S.targets[c]) : '0') : String(Math.round((cur[c] || 0) * 100));
+  openModal({title: 'Allocazione obiettivo', okLabel: 'Salva',
+    html: `<p class="hint" style="margin:0 0 12px">Percentuale desiderata per ogni categoria; il totale deve fare 100. ${hasTargets() ? '' : 'Ho precompilato con la situazione attuale arrotondata: cambia i valori come preferisci.'} Le categorie si gestiscono dal pulsante “Categorie” in Asset allocation.</p>
+      <div style="display:grid;grid-template-columns:1fr 100px 96px;gap:10px;align-items:center">${cats.map((c, i) => `<span>${esc(c)}</span><input type="text" inputmode="decimal" data-tg="${i}" value="${def(c)}"><span class="hint num">ora ${pct(cur[c] || 0).replace('+', '')}</span>`).join('')}</div>
+      <div style="margin-top:12px">Totale: <b class="num" id="tg-sum"></b></div>
+      ${hasTargets() ? '<button class="link danger" data-act="clear-targets" style="margin-top:14px;color:var(--neg)">Rimuovi l’obiettivo</button>' : ''}`,
+    onOpen() {
+      const upd = () => { let sum = 0; cats.forEach((c, i) => { const v = parseNum(document.querySelector(`[data-tg="${i}"]`).value); sum += isNaN(v) || v == null ? 0 : v; });
+        const el = $('#tg-sum'); el.textContent = nfMax2.format(sum) + ' %'; el.style.color = Math.abs(sum - 100) < 0.01 ? 'var(--pos)' : 'var(--neg)'; };
+      document.querySelectorAll('[data-tg]').forEach(x => x.addEventListener('input', upd)); upd();
+    },
+    onOk() {
+      const tg = {}; let sum = 0;
+      for (let i = 0; i < cats.length; i++) {
+        const v = parseNum(document.querySelector(`[data-tg="${i}"]`).value);
+        if (v != null && (isNaN(v) || v < 0 || v > 100)) return `Valore non valido per “${cats[i]}”.`;
+        if (v > 0) { tg[cats[i]] = v; sum += v; }
+      }
+      if (Math.abs(sum - 100) > 0.01) return `Il totale è ${nfMax2.format(sum)} %: deve essere 100 %.`;
+      S.targets = tg; save(); render(); toast('Obiettivo salvato');
+    }});
 }
 
 /* ---------- ASSET ALLOCATION ---------- */
@@ -756,7 +933,7 @@ function renderBackup(el) {
 }
 function exportData() {
   const d = new Date(), stamp = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
-  const data = {app: 'il-mio-portafoglio', version: 1, exportedAt: d.toISOString(), months: S.months, notes: S.notes, categories: S.categories};
+  const data = {app: 'il-mio-portafoglio', version: 1, exportedAt: d.toISOString(), months: S.months, notes: S.notes, categories: S.categories, targets: S.targets};
   const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 1)], {type: 'application/json'}));
   const a = document.createElement('a'); a.href = url; a.download = `portafoglio-backup-${stamp}.json`;
   document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 2000);
@@ -770,7 +947,7 @@ function importFile(ev) {
     const nd = normalize(d);
     openModal({title: 'Caricare il backup?', okLabel: 'Sostituisci i dati', danger: true,
       html: `<p>Il file contiene <b>${nd.months.length} mesi</b> e <b>${nd.notes.length} note</b>. I dati attuali (${S.months.length} mesi, ${S.notes.length} note) verranno sostituiti.</p>`,
-      onOk() { S.months = nd.months; S.notes = nd.notes; S.categories = nd.categories; S.meta.started = true; S.meta.dirty = false; save(false); selMonth = anaMonth = null; toast('Backup caricato'); go('overview'); }});
+      onOk() { S.months = nd.months; S.notes = nd.notes; S.categories = nd.categories; S.targets = nd.targets; S.meta.started = true; S.meta.dirty = false; save(false); selMonth = anaMonth = null; toast('Backup caricato'); go('overview'); }});
   });
 }
 
@@ -802,7 +979,7 @@ document.addEventListener('click', e => {
   const t = e.target.closest('[data-act]'); if (!t) return;
   const id = t.dataset.id;
   switch (t.dataset.act) {
-    case 'load-seed': { const d = normalize(SEED); S.months = d.months; S.notes = d.notes; S.categories = d.categories; S.meta.started = true; save(); render(); toast('Storico caricato'); break; }
+    case 'load-seed': { const d = normalize(SEED); S.months = d.months; S.notes = d.notes; S.categories = d.categories; S.targets = d.targets; S.meta.started = true; save(); render(); toast('Storico caricato'); break; }
     case 'start-empty': S.meta.started = true; save(false); openEditor(null); break;
     case 'new-month': openEditor(null); break;
     case 'new-start': openEditor(null, true); break;
@@ -827,10 +1004,12 @@ document.addEventListener('click', e => {
     case 'export': exportData(); break;
     case 'alloc-mode': allocMode = t.dataset.mode; render(); break;
     case 'edit-cats': catsDialog(); break;
+    case 'edit-targets': targetsDialog(); break;
+    case 'clear-targets': $('#modal-root').innerHTML = ''; S.targets = {}; save(); render(); toast('Obiettivo rimosso'); break;
     case 'install': installPrompt.prompt(); installPrompt.userChoice.finally(() => { installPrompt = null; render(); }); break;
     case 'wipe': openModal({title: 'Cancellare tutti i dati?', danger: true, okLabel: 'Cancella tutto',
       html: '<p>Tutti i mesi e le note verranno eliminati da questo browser. Potrai recuperarli solo da un file di backup.</p>',
-      onOk() { S.months = []; S.notes = []; S.categories = {}; S.meta = {started: false, lastBackup: S.meta.lastBackup, dirty: false}; save(false); selMonth = anaMonth = null; go('overview'); }}); break;
+      onOk() { S.months = []; S.notes = []; S.categories = {}; S.targets = {}; S.meta = {started: false, lastBackup: S.meta.lastBackup, dirty: false}; save(false); selMonth = anaMonth = null; go('overview'); }}); break;
   }
 });
 document.addEventListener('change', e => { if (e.target.classList.contains('import-file')) importFile(e); });
